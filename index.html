@@ -1,0 +1,1691 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="theme-color" content="#14161B">
+    <meta name="color-scheme" content="light dark">
+
+    <link rel="manifest" href="manifest.json">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <link rel="icon" type="image/png" href="icon-192.png">
+
+    <title>Naypyitaw Taxi Estimator</title>
+
+    <link rel="preconnect" href="https://unpkg.com" crossorigin>
+    <link rel="preconnect" href="https://tile.openstreetmap.org" crossorigin>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine@3.2.12/dist/leaflet-routing-machine.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;700;800&family=Padauk:wght@400;700&display=swap">
+    <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script defer src="https://unpkg.com/leaflet-routing-machine@3.2.12/dist/leaflet-routing-machine.js"></script>
+    <script defer src="locations.js"></script>
+
+    <style>
+        /* =========================================================
+           Design tokens
+           Ink + cab yellow. Radii: sheet 28 / field 16 / button 14 / pill 999.
+           ========================================================= */
+        :root {
+            --cab: #FFC20E;       /* taxi yellow: the only brand colour */
+            --on-cab: #1A1400;
+            --ink: #14161B;
+            --bg: #EEF0F3;
+            --sheet: #FFFFFF;
+            --field: #F2F4F7;
+            --line: #E3E6EA;
+            --text: #14161B;
+            --sub: #667085;
+            --ok: #0E9F6E;
+            --bad: #E5484D;
+            --shadow: 0 6px 20px rgba(16, 24, 40, 0.16);
+            --card-h: 300px;      /* kept in sync with the bottom sheet by JS */
+            --safe-b: env(safe-area-inset-bottom, 0px);
+            --safe-t: env(safe-area-inset-top, 0px);
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #0F1115; --sheet: #1B1E24; --field: #262A32; --line: #313640;
+                --text: #F2F4F7; --sub: #98A2B3; --shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+            }
+            /* Night-friendly map: invert the tiles, keep the hues */
+            .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.88) saturate(0.8); }
+            .leaflet-container { background: #1d2026; }
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Plus Jakarta Sans', 'Padauk', 'Noto Sans Myanmar', 'Myanmar Text', sans-serif; -webkit-tap-highlight-color: transparent; }
+        [hidden] { display: none !important; }
+        button { font: inherit; color: inherit; cursor: pointer; }
+        button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid var(--cab); outline-offset: 2px; }
+        body { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); color: var(--text); }
+        .num { font-variant-numeric: tabular-nums; }
+
+        /* ---------- Map + chrome ---------- */
+        #map { flex: 1; width: 100%; z-index: 1; }
+        .leaflet-routing-container { display: none !important; }
+        .leaflet-bottom { bottom: var(--card-h); transition: bottom 0.3s; }
+        .live-mode .leaflet-bottom { bottom: 0; }
+        .leaflet-control-attribution { font-size: 10px; background: rgba(255,255,255,0.7) !important; }
+
+        .brand { position: fixed; top: calc(12px + var(--safe-t)); left: 12px; z-index: 1000; display: flex; align-items: center; gap: 10px; background: var(--sheet); padding: 8px 16px 8px 12px; border-radius: 999px; box-shadow: var(--shadow); }
+        .brand-dot { width: 28px; height: 28px; border-radius: 50%; background: var(--cab) url('icon-192.png') center / 130% no-repeat; flex: none; }
+        .brand-name { font-size: 0.95rem; font-weight: 800; line-height: 1.1; }
+        .brand-tel { font-size: 0.72rem; color: var(--sub); font-weight: 500; }
+
+        .fab-stack { position: fixed; right: 12px; top: calc(12px + var(--safe-t)); display: flex; flex-direction: column; gap: 10px; z-index: 1000; }
+        .fab { width: 46px; height: 46px; border-radius: 50%; border: none; background: var(--sheet); color: var(--text); box-shadow: var(--shadow); display: grid; place-items: center; font-size: 1.05rem; text-decoration: none; transition: transform 0.15s; }
+        .fab:active { transform: scale(0.92); }
+        .fab.call { background: var(--ok); color: #fff; }
+        .live-mode .pin { display: none; }
+        .live-mode .leaflet-overlay-pane path:not(.live-path) { opacity: 0.25; }
+        .live-mode .fab-stack { top: auto; bottom: calc(20px + var(--safe-b)); }
+        .live-mode .fab.opt { display: none; }
+
+        /* ---------- Map pins ---------- */
+        .pin { width: 34px; height: 34px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); display: grid; place-items: center; border: 3px solid #fff; box-shadow: 0 4px 10px rgba(0,0,0,0.35); }
+        .pin span { transform: rotate(45deg); font-weight: 800; font-size: 0.8rem; color: #fff; }
+        .pin-a { background: var(--ok); }
+        .pin-b { background: var(--bad); }
+        .me-dot { width: 20px; height: 20px; border-radius: 50%; background: #3B82F6; border: 3px solid #fff; box-shadow: 0 0 0 0 rgba(59,130,246,0.55); animation: ping 2s infinite; }
+        @keyframes ping { 70% { box-shadow: 0 0 0 16px rgba(59,130,246,0); } 100% { box-shadow: 0 0 0 0 rgba(59,130,246,0); } }
+
+        /* ---------- Bottom sheet ---------- */
+        .controls-card { position: absolute; bottom: 0; left: 0; width: 100%; background: var(--sheet); border-radius: 28px 28px 0 0; padding: 22px 16px calc(14px + var(--safe-b)); box-shadow: 0 -8px 30px rgba(16, 24, 40, 0.14); z-index: 999; transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1); }
+        .controls-card::before { content: ''; position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: 36px; height: 4px; background: var(--line); border-radius: 4px; }
+        .live-mode .controls-card { transform: translateY(110%); visibility: hidden; pointer-events: none; transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s 0.4s; }
+
+        /* Route box: timeline rail + two fields + swap */
+        .route-box { position: relative; display: flex; align-items: stretch; background: var(--field); border-radius: 16px; padding: 4px 6px 4px 14px; }
+        .rail { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding-right: 12px; }
+        .rail .a { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
+        .rail .b { width: 10px; height: 10px; border-radius: 2px; background: var(--bad); }
+        .rail .l { flex: none; width: 0; height: 22px; border-left: 2px dotted var(--sub); opacity: 0.6; }
+        .fields { flex: 1; min-width: 0; }
+        .input-wrapper { display: flex; align-items: center; min-height: 48px; }
+        .input-wrapper + .input-wrapper { border-top: 1px solid var(--line); }
+        .search-input { flex: 1; min-width: 0; border: none; background: transparent; font-size: 1rem; font-weight: 600; color: var(--text); outline: none !important; height: 48px; }
+        .search-input::placeholder { color: var(--sub); font-weight: 500; }
+        .icon-btn { width: 40px; height: 40px; border: none; background: none; color: var(--sub); font-size: 1rem; display: grid; place-items: center; border-radius: 50%; flex: none; }
+        .icon-btn:active { background: var(--line); }
+        .gps-loading { color: #2196F3; animation: spin 1s infinite linear; }
+        @keyframes spin { 100% { transform: rotate(360deg); } }
+        .swap-btn { align-self: center; width: 40px; height: 40px; margin-left: 2px; border: none; background: var(--sheet); border-radius: 50%; display: grid; place-items: center; color: var(--text); box-shadow: 0 1px 4px rgba(16,24,40,0.15); flex: none; }
+        .swap-btn:active { transform: rotate(180deg); transition: transform 0.2s; }
+
+        /* Suggestions: open upward over the map, full width of the route box */
+        .suggestions-list { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; background: var(--sheet); border-radius: 18px; box-shadow: var(--shadow); max-height: 240px; overflow-y: auto; z-index: 2000; display: none; padding: 6px; border: 1px solid var(--line); overscroll-behavior: contain; }
+        .suggestions-list.active { display: block; }
+        .suggestion-item { padding: 10px 12px; border-radius: 12px; font-size: 0.92rem; display: flex; align-items: center; gap: 12px; min-height: 52px; }
+        .suggestion-item:active { background: var(--field); }
+        .suggestion-item > i { font-size: 1rem; width: 20px; text-align: center; flex: none; }
+        .suggestion-item.info { color: var(--sub); }
+        .s-title { font-weight: 700; }
+        .s-sub { font-size: 0.75rem; color: var(--sub); margin-top: 2px; }
+
+        /* Recent destinations */
+        .chips { display: flex; gap: 8px; overflow-x: auto; padding: 10px 0 2px; scrollbar-width: none; }
+        .chips::-webkit-scrollbar { display: none; }
+        .chip { flex: none; max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid var(--line); background: var(--sheet); border-radius: 999px; padding: 8px 14px; font-size: 0.85rem; font-weight: 600; }
+        .chip i { color: var(--sub); margin-right: 6px; }
+        .chip:active { background: var(--field); }
+
+        /* Live fare preview */
+        .preview { margin-top: 12px; min-height: 64px; display: flex; align-items: center; border-radius: 16px; border: 1px dashed var(--line); padding: 10px 14px; }
+        .pv-empty, .pv-skel, .pv-body { display: none; width: 100%; }
+        .preview.empty .pv-empty { display: block; font-size: 0.85rem; color: var(--sub); line-height: 1.4; }
+        .preview.loading .pv-skel { display: block; }
+        .preview.ready { border-style: solid; border-color: transparent; background: rgba(255, 194, 14, 0.16); }
+        .preview.ready .pv-body { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .pv-fare { font-size: 1.7rem; font-weight: 800; line-height: 1.1; }
+        .pv-meta { text-align: right; font-size: 0.85rem; font-weight: 600; line-height: 1.4; }
+        .pv-meta span { display: block; color: var(--sub); font-weight: 500; }
+        .pv-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+        .tag { font-size: 0.7rem; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: var(--ink); color: var(--cab); }
+        .skel { height: 14px; border-radius: 7px; background: linear-gradient(90deg, var(--field) 25%, var(--line) 50%, var(--field) 75%); background-size: 200% 100%; animation: shimmer 1.2s infinite; }
+        .skel + .skel { margin-top: 8px; width: 55%; }
+        @keyframes shimmer { to { background-position: -200% 0; } }
+
+        /* Actions: one primary, one secondary, one icon */
+        .actions { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; margin-top: 12px; }
+        .btn { min-height: 52px; border: none; border-radius: 14px; font-weight: 800; font-size: 0.98rem; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 18px; transition: transform 0.15s; text-decoration: none; }
+        .btn:active { transform: scale(0.97); }
+        .btn:disabled { opacity: 0.5; }
+        .btn-primary { background: var(--cab); color: var(--on-cab); }
+        .btn-soft { background: var(--field); color: var(--text); }
+        .btn-meter i { color: var(--bad); font-size: 0.7rem; }
+        .btn-icon { width: 52px; padding: 0; background: var(--field); color: #4285F4; font-size: 1.15rem; }
+        .btn-danger { background: var(--bad); color: #fff; }
+        .btn-ok { background: var(--ok); color: #fff; }
+        .btn-block { width: 100%; }
+
+        /* ---------- Live meter ---------- */
+        .live-panel { display: none; position: fixed; top: 0; left: 0; width: 100%; background: var(--ink); color: #fff; z-index: 3500; flex-direction: column; padding: calc(14px + var(--safe-t)) 16px 16px; border-radius: 0 0 28px 28px; box-shadow: 0 12px 40px rgba(0,0,0,0.35); animation: dropIn 0.4s cubic-bezier(0.16, 1, 0.3, 1); }
+        .live-panel.active { display: flex; }
+        @keyframes dropIn { from { transform: translateY(-100%); } to { transform: translateY(0); } }
+
+        .lp-head { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+        .live-badge { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; font-weight: 800; }
+        .live-badge i { color: var(--bad); font-size: 0.6rem; animation: blink 1.4s infinite; }
+        .paused .live-badge i { color: #FBBF24; animation: none; }
+        @keyframes blink { 50% { opacity: 0.25; } }
+        .lp-since { font-size: 0.78rem; color: rgba(255,255,255,0.55); flex: 1; }
+        .compact .lp-since { display: none; }
+        .compact .lp-head { flex: none; }
+        .lp-collapse { margin-left: auto; width: 40px; height: 40px; border: none; border-radius: 50%; background: rgba(255,255,255,0.1); color: #fff; display: grid; place-items: center; }
+        .lp-collapse:active { background: rgba(255,255,255,0.2); }
+
+        .live-full { display: flex; flex-direction: column; align-items: center; }
+        .compact .live-full { display: none; }
+        .live-fare { font-size: clamp(3.2rem, 17vw, 4.8rem); font-weight: 800; color: var(--cab); line-height: 1.05; margin: 6px 0 8px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+        .live-fare.bump { animation: bump 0.35s ease-out; }
+        @keyframes bump { 40% { transform: scale(1.045); } }
+        .paused .live-fare, .paused .lc-fare { color: #FBBF24; }
+
+        .lp-chips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; min-height: 24px; margin-bottom: 12px; }
+        .lp-chip { font-size: 0.72rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,0.12); color: rgba(255,255,255,0.9); }
+
+        .live-grid { display: grid; grid-template-columns: 1fr 1fr; width: 100%; max-width: 360px; border-top: 1px solid rgba(255,255,255,0.14); }
+        .live-stat { text-align: center; padding: 10px 4px; }
+        .live-stat:nth-child(odd) { border-right: 1px solid rgba(255,255,255,0.14); }
+        .live-stat:nth-child(n+3) { border-top: 1px solid rgba(255,255,255,0.14); }
+        .live-stat-label { font-size: 0.74rem; color: rgba(255,255,255,0.6); font-weight: 500; }
+        .live-stat-val { font-size: 1.4rem; font-weight: 800; margin-top: 1px; font-variant-numeric: tabular-nums; }
+        .lp-dest { margin-top: 2px; width: 100%; max-width: 360px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 0.85rem; padding: 8px 12px; border-radius: 12px; background: rgba(255,255,255,0.08); }
+        .lp-dest i { color: var(--cab); }
+
+        .gps-row { display: flex; align-items: center; gap: 10px; margin: 12px 0 0; padding: 6px 6px 6px 12px; border-radius: 999px; background: rgba(255,255,255,0.1); max-width: 100%; }
+        .gps-status { font-size: 0.8rem; font-weight: 700; color: rgba(255,255,255,0.75); min-width: 0; }
+        .gps-status.good { color: #4ADE80; } .gps-status.weak { color: #FBBF24; } .gps-status.bad { color: #FCA5A5; }
+        .sig { display: flex; align-items: flex-end; gap: 2px; height: 14px; flex: none; }
+        .sig i { width: 4px; border-radius: 1px; background: rgba(255,255,255,0.25); }
+        .sig i:nth-child(1) { height: 5px; } .sig i:nth-child(2) { height: 8px; } .sig i:nth-child(3) { height: 11px; } .sig i:nth-child(4) { height: 14px; }
+        .sig.good i.on { background: #4ADE80; } .sig.weak i.on { background: #FBBF24; } .sig.bad i.on { background: #FCA5A5; }
+        .gps-retry { border: none; background: var(--cab); color: var(--on-cab); font-weight: 800; font-size: 0.8rem; border-radius: 999px; padding: 7px 14px; }
+        .gps-hint { margin-top: 8px; font-size: 0.78rem; color: rgba(255,255,255,0.65); text-align: center; max-width: 320px; line-height: 1.4; }
+
+        .lp-actions { display: grid; grid-template-columns: 1fr 1.5fr; gap: 10px; width: 100%; max-width: 360px; margin-top: 14px; }
+        .btn-dark { background: rgba(255,255,255,0.12); color: #fff; }
+        .btn-light { background: #fff; color: var(--ink); }
+        .paused .btn-dark { background: var(--cab); color: var(--on-cab); }
+
+        .live-compact { display: none; align-items: center; gap: 10px; margin-top: 6px; }
+        .compact .live-compact { display: flex; }
+        .lc-fare { font-size: 1.9rem; font-weight: 800; color: var(--cab); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; flex: 1; white-space: nowrap; }
+        .lc-meta { text-align: right; font-size: 0.85rem; line-height: 1.3; font-variant-numeric: tabular-nums; }
+        .lc-meta span { display: block; color: rgba(255,255,255,0.6); }
+        .lc-btn { width: 44px; height: 44px; border: none; border-radius: 14px; background: rgba(255,255,255,0.12); color: #fff; display: grid; place-items: center; flex: none; }
+        .lc-btn.stop { background: var(--bad); }
+        .compact { padding-bottom: 12px; border-radius: 0 0 22px 22px; }
+
+        .stop-summary { display: grid; grid-template-columns: 1fr 1fr 1fr; background: var(--field); border-radius: 16px; padding: 14px 6px; margin-bottom: 4px; text-align: center; }
+        .stop-summary span { display: block; font-size: 0.75rem; color: var(--sub); }
+        .stop-summary b { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+
+        /* ---------- Sheets (receipt / settings / history) ---------- */
+        .modal { display: none; position: fixed; inset: 0; background: rgba(8, 10, 14, 0.55); z-index: 4000; justify-content: center; align-items: flex-end; }
+        .modal.active { display: flex; }
+        .sheet { position: relative; background: var(--sheet); width: 100%; max-width: 520px; border-radius: 28px 28px 0 0; padding: 26px 20px calc(18px + var(--safe-b)); max-height: 92vh; max-height: 92dvh; overflow-y: auto; overscroll-behavior: contain; }
+        .modal.active .sheet { animation: sheetUp 0.35s cubic-bezier(0.2, 0.9, 0.3, 1); }
+        @keyframes sheetUp { from { transform: translateY(40%); opacity: 0.4; } to { transform: none; opacity: 1; } }
+        .sheet::before { content: ''; position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: 36px; height: 4px; background: var(--line); border-radius: 4px; }
+        .sheet-title { font-size: 1.25rem; font-weight: 800; margin-bottom: 4px; }
+        .sheet-sub { font-size: 0.85rem; color: var(--sub); margin-bottom: 16px; line-height: 1.45; }
+        .link-close { display: block; margin: 12px auto 0; background: none; border: none; color: var(--sub); font-weight: 700; font-size: 0.95rem; padding: 8px 16px; }
+        .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+
+        /* Receipt ticket: always light, so the saved image looks the same in dark mode */
+        .ticket { --t-text: #14161B; --t-sub: #667085; --t-line: #D9DDE3; background: #fff; color: var(--t-text); border-radius: 18px; padding: 20px; border: 1px solid var(--t-line); margin: 10px 0 14px; }
+        .ticket * { color: inherit; }
+        .t-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+        .t-brand { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 0.95rem; }
+        .t-brand i { width: 12px; height: 12px; border-radius: 50%; background: #FFC20E; display: inline-block; }
+        .t-title { font-size: 0.8rem; color: var(--t-sub) !important; font-weight: 600; }
+        .t-fare { text-align: center; padding: 22px 0 18px; border-bottom: 1px dashed var(--t-line); }
+        .t-label { font-size: 0.78rem; color: var(--t-sub) !important; font-weight: 500; }
+        .t-total { font-size: 2.6rem; font-weight: 800; line-height: 1.1; margin-top: 4px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+        .t-stats { display: grid; grid-template-columns: 1fr 1fr; padding: 14px 0; border-bottom: 1px dashed var(--t-line); text-align: center; }
+        .t-stats > div + div { border-left: 1px solid var(--t-line); }
+        .t-val { font-size: 1.1rem; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; }
+        .t-route { display: flex; gap: 12px; padding: 14px 0; border-bottom: 1px dashed var(--t-line); }
+        .t-rail { display: flex; flex-direction: column; align-items: center; padding-top: 6px; }
+        .t-rail i { width: 10px; height: 10px; border-radius: 50%; background: #0E9F6E; }
+        .t-rail b { flex: 1; border-left: 2px dotted var(--t-sub); margin: 3px 0; min-height: 18px; }
+        .t-rail u { width: 10px; height: 10px; border-radius: 2px; background: #E5484D; }
+        .t-places { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+        .t-place { font-weight: 700; font-size: 0.95rem; line-height: 1.3; word-break: break-word; }
+        .t-lines { padding-top: 14px; }
+        .t-row { display: flex; justify-content: space-between; gap: 12px; font-size: 0.88rem; margin-bottom: 8px; }
+        .t-row span:first-child { color: var(--t-sub) !important; }
+        .t-row span:last-child { font-weight: 700; font-variant-numeric: tabular-nums; }
+        .t-foot { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--t-line); text-align: center; font-size: 0.8rem; color: var(--t-sub) !important; }
+
+        /* Settings */
+        .group { margin-top: 18px; }
+        .group-title { font-size: 0.95rem; font-weight: 800; margin-bottom: 2px; }
+        .field { margin-top: 12px; }
+        .field label { display: block; font-size: 0.85rem; font-weight: 600; color: var(--sub); margin-bottom: 6px; }
+        .field input { width: 100%; height: 52px; padding: 0 14px; background: var(--field); border: 2px solid transparent; border-radius: 14px; font-size: 1rem; font-weight: 700; color: var(--text); outline: none; transition: border-color 0.15s; }
+        .field input:focus { border-color: var(--cab); }
+        .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .sticky-actions { position: sticky; bottom: calc(-18px - var(--safe-b)); background: var(--sheet); padding: 14px 0 calc(18px + var(--safe-b)); margin: 22px 0 calc(-18px - var(--safe-b)); }
+        .offline-progress { margin-top: 12px; background: var(--field); border-radius: 10px; overflow: hidden; display: none; height: 10px; }
+        .offline-bar { height: 100%; background: var(--ok); width: 0%; transition: width 0.3s ease; }
+        #offlineStatus { text-align: center; font-size: 0.85rem; margin-top: 8px; color: var(--ok); font-weight: 700; }
+
+        /* History */
+        #historyList { max-height: 50vh; overflow-y: auto; margin: 8px -4px 0; padding: 0 4px; }
+        .h-item { background: var(--field); padding: 14px 16px; border-radius: 16px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+        .h-total { font-weight: 800; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+        .h-route { font-size: 0.82rem; margin-top: 3px; word-break: break-word; }
+        .h-date { font-size: 0.75rem; color: var(--sub); margin-top: 3px; }
+        .h-dist { font-weight: 800; font-size: 0.9rem; background: var(--sheet); padding: 6px 12px; border-radius: 999px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .h-empty { text-align: center; padding: 36px 20px; color: var(--sub); line-height: 1.6; }
+        .h-empty i { font-size: 2rem; opacity: 0.45; margin-bottom: 10px; }
+
+        /* Hold-to-confirm button: the fill grows while you hold, release early to cancel */
+        .hold-btn { position: relative; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+        .hold-fill { position: absolute; top: 0; bottom: 0; left: 0; width: 0; background: rgba(0, 0, 0, 0.22); }
+        .hold-btn.holding .hold-fill { width: 100%; transition: width 1.1s linear; }
+        .hold-label { position: relative; }
+
+        /* Toast */
+        .alert-box { position: fixed; top: calc(70px + var(--safe-t)); left: 50%; transform: translateX(-50%) translateY(-12px); background: var(--ink); color: #fff; padding: 12px 22px; border-radius: 999px; font-size: 0.88rem; font-weight: 700; opacity: 0; pointer-events: none; z-index: 5000; box-shadow: var(--shadow); transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1); max-width: 90vw; text-align: center; }
+        .alert-box.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { animation: none !important; transition: none !important; }
+            .hold-btn.holding .hold-fill { transition: width 1.1s linear !important; }   /* progress indicator stays */
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Brand -->
+    <div class="brand">
+        <span class="brand-dot"></span>
+        <div>
+            <div class="brand-name">Ko Ye Taxi</div>
+            <div class="brand-tel num">09 426 493 419</div>
+        </div>
+    </div>
+
+    <!-- Map controls -->
+    <div class="fab-stack">
+        <button class="fab live-only" id="recenterBtn" onclick="recenter()" aria-label="Follow my position" hidden><i class="fas fa-crosshairs"></i></button>
+        <a id="floatingCallBtn" href="tel:09426493419" class="fab call" aria-label="Call driver"><i class="fas fa-phone-alt"></i></a>
+        <button class="fab opt" onclick="openHistory()" aria-label="Trip history"><i class="fas fa-history"></i></button>
+        <button class="fab opt" onclick="openSettings()" aria-label="Settings and offline map"><i class="fas fa-sliders-h"></i></button>
+    </div>
+
+    <!-- LIVE METER -->
+    <div id="livePanel" class="live-panel" role="region" aria-label="Live meter">
+        <div class="lp-head">
+            <div class="live-badge"><i class="fas fa-circle"></i> <span id="lBadgeText">Meter running</span></div>
+            <span class="lp-since" id="lSince"></span>
+            <button class="lp-collapse" onclick="toggleLiveCompact()" aria-label="Shrink or expand the meter"><i class="fas fa-chevron-up" id="lChev"></i></button>
+        </div>
+
+        <div class="live-full">
+            <div class="live-fare" id="lFare">0 Ks</div>
+            <div class="lp-chips" id="lChips"></div>
+            <div class="live-grid">
+                <div class="live-stat"><div class="live-stat-label">Distance</div><div class="live-stat-val" id="lDist">0.00 km</div></div>
+                <div class="live-stat"><div class="live-stat-label">Time</div><div class="live-stat-val" id="lTime">00:00</div></div>
+                <div class="live-stat"><div class="live-stat-label">Speed</div><div class="live-stat-val" id="lSpeed">0 km/h</div></div>
+                <div class="live-stat"><div class="live-stat-label">Average</div><div class="live-stat-val" id="lAvg">–</div></div>
+            </div>
+            <div class="lp-dest" id="lDest" hidden><i class="fas fa-flag-checkered"></i> To destination <b id="lDestKm">–</b></div>
+
+            <div class="gps-row">
+                <div class="sig" id="gpsSig"><i></i><i></i><i></i><i></i></div>
+                <span class="gps-status" id="gpsStatus">Acquiring GPS…</span>
+                <button class="gps-retry" id="gpsRetry" onclick="retryGps()" hidden>Retry</button>
+            </div>
+            <div class="gps-hint" id="gpsHint" hidden></div>
+
+            <div class="lp-actions">
+                <button class="btn btn-dark" id="btnPause" onclick="togglePause()"><i class="fas fa-pause"></i> Pause</button>
+                <button class="btn btn-light" onclick="stopLiveMeter()"><i class="fas fa-flag-checkered"></i> End trip</button>
+            </div>
+        </div>
+
+        <div class="live-compact">
+            <div class="lc-fare" id="cFare">0 Ks</div>
+            <div class="lc-meta"><b id="cDist">0.00 km</b><span id="cTime">00:00</span></div>
+            <button class="lc-btn" id="btnPauseC" onclick="togglePause()" aria-label="Pause or resume"><i class="fas fa-pause"></i></button>
+            <button class="lc-btn stop" onclick="stopLiveMeter()" aria-label="End trip"><i class="fas fa-stop"></i></button>
+        </div>
+    </div>
+
+    <div id="map"></div>
+
+    <div class="alert-box" id="alertBox" role="status" aria-live="polite"></div>
+
+    <!-- Bottom sheet -->
+    <div class="controls-card" id="controlsCard">
+        <div class="route-box">
+            <div class="rail"><span class="a"></span><span class="l"></span><span class="b"></span></div>
+            <div class="fields">
+                <div class="input-wrapper">
+                    <input type="text" id="startInput" class="search-input" placeholder="Pickup point" aria-label="Pickup point" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
+                    <button id="inlineGpsBtn" class="icon-btn" onclick="getOneTimeGPS()" aria-label="Use my current location"><i class="fas fa-crosshairs"></i></button>
+                </div>
+                <div class="input-wrapper">
+                    <input type="text" id="endInput" class="search-input" placeholder="Where to?" aria-label="Destination" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
+                    <button id="endClear" class="icon-btn" onclick="clearEnd()" aria-label="Clear destination" hidden><i class="fas fa-times"></i></button>
+                </div>
+            </div>
+            <button class="swap-btn" onclick="swapPlaces()" aria-label="Swap pickup and destination"><i class="fas fa-exchange-alt" style="transform: rotate(90deg);"></i></button>
+            <div id="startSuggestions" class="suggestions-list" role="listbox"></div>
+            <div id="endSuggestions" class="suggestions-list" role="listbox"></div>
+        </div>
+
+        <div class="chips" id="recentChips" hidden></div>
+
+        <div class="preview empty" id="farePreview" aria-live="polite">
+            <div class="pv-empty">Choose a pickup point and destination to see the fare.</div>
+            <div class="pv-skel"><div class="skel"></div><div class="skel"></div></div>
+            <div class="pv-body">
+                <div>
+                    <div class="pv-fare" id="pvFare">0 Ks</div>
+                    <div class="pv-tags" id="pvTags"></div>
+                </div>
+                <div class="pv-meta"><b id="pvDist" class="num">0 km</b><span id="pvTime" class="num">0 min</span></div>
+            </div>
+        </div>
+
+        <div class="actions">
+            <button class="btn btn-primary" onclick="calculateFare()">Fare details</button>
+            <button class="btn btn-soft btn-meter" onclick="startLiveMeter()"><i class="fas fa-circle"></i> Start meter</button>
+            <button class="btn btn-icon" onclick="openGoogleMaps()" aria-label="Open route in Google Maps"><i class="fas fa-directions"></i></button>
+        </div>
+    </div>
+
+    <!-- === RECEIPT === -->
+    <div class="modal" id="receiptModal">
+        <div class="sheet">
+            <div id="captureReceipt" class="ticket">
+                <div class="t-head">
+                    <span class="t-brand"><i></i> Ko Ye Taxi</span>
+                    <span class="t-title" id="receiptTitle">Trip estimate</span>
+                </div>
+                <div class="t-fare">
+                    <div class="t-label">Total fare</div>
+                    <div class="t-total" id="rTotal">0</div>
+                </div>
+                <div class="t-stats">
+                    <div><div class="t-label">Distance</div><div class="t-val" id="rDist">0 km</div></div>
+                    <div><div class="t-label">Time</div><div class="t-val" id="rTime">0 min</div></div>
+                </div>
+                <div class="t-route">
+                    <div class="t-rail"><i></i><b></b><u></u></div>
+                    <div class="t-places">
+                        <div><div class="t-label">From</div><div class="t-place" id="rStart">-</div></div>
+                        <div><div class="t-label">To</div><div class="t-place" id="rEnd">-</div></div>
+                    </div>
+                </div>
+                <div class="t-lines">
+                    <div class="t-row"><span>Base fare</span><span id="rBase">-</span></div>
+                    <div class="t-row"><span>Distance charge</span><span id="rKmPrice">-</span></div>
+                    <div class="t-row"><span>Night surcharge</span><span id="rNightFee">-</span></div>
+                    <div class="t-row" id="rWaitRow" hidden><span id="rWaitLabel">Waiting</span><span id="rWaitFee">-</span></div>
+                    <div class="t-row" id="rMinRow" hidden><span>Minimum fare</span><span id="rMinFare">-</span></div>
+                </div>
+                <div class="t-foot">Thank you for riding with us</div>
+            </div>
+            <a id="receiptCallBtn" href="#" class="btn btn-ok btn-block"><i class="fas fa-phone-alt"></i> Call driver</a>
+            <div class="btn-row">
+                <button class="btn btn-soft" id="btnSaveImage" onclick="downloadReceiptImage()"><i class="fas fa-download"></i> Save image</button>
+                <button class="btn btn-primary" onclick="saveToHistory()"><i class="fas fa-save"></i> Save trip</button>
+            </div>
+            <button class="link-close" onclick="closeModal('receiptModal')">Close</button>
+        </div>
+    </div>
+
+    <!-- === SETTINGS === -->
+    <div class="modal" id="settingsModal">
+        <div class="sheet">
+            <h3 class="sheet-title">Settings</h3>
+
+            <div class="group">
+                <div class="group-title">Driver</div>
+                <div class="field"><label for="driverPhone">Phone number</label>
+                    <input type="tel" inputmode="tel" id="driverPhone" placeholder="09xxxxxxxxx"></div>
+            </div>
+
+            <div class="group">
+                <div class="group-title">Fares</div>
+                <div class="two-col">
+                    <div class="field"><label for="baseFare">Base fare (Ks)</label><input type="number" inputmode="numeric" id="baseFare" min="0"></div>
+                    <div class="field"><label for="kmRate">Per km (Ks)</label><input type="number" inputmode="numeric" id="kmRate" min="0"></div>
+                </div>
+                <div class="field"><label for="minFare">Minimum fare (Ks)</label><input type="number" inputmode="numeric" id="minFare" placeholder="2000" min="0"></div>
+                <div class="field"><label for="waitRate">Waiting charge per minute (Ks, 0 = off)</label><input type="number" inputmode="numeric" id="waitRate" placeholder="0" min="0"></div>
+            </div>
+
+            <div class="group">
+                <div class="group-title">Night rate</div>
+                <div class="field"><label for="nightExtra">Extra charge (Ks)</label><input type="number" inputmode="numeric" id="nightExtra" min="0"></div>
+                <div class="two-col">
+                    <div class="field"><label for="nightStart">From hour (0–23)</label><input type="number" inputmode="numeric" id="nightStart" min="0" max="23"></div>
+                    <div class="field"><label for="nightEnd">Until hour (0–23)</label><input type="number" inputmode="numeric" id="nightEnd" min="0" max="23"></div>
+                </div>
+            </div>
+
+            <div class="group">
+                <div class="group-title"><i class="fas fa-cloud-download-alt"></i> Offline map</div>
+                <p class="sheet-sub" style="margin:4px 0 0;">အင်တာနက်မရှိဘဲ သုံးရန် နေပြည်တော်ဧရိယာ မြေပုံကို ဒေါင်းလုဒ်လုပ်ပါ။ (Wi-Fi ဖြင့် ချိတ်ဆက်ထားရန် အကြံပြုပါသည်)</p>
+                <button class="btn btn-soft btn-block" style="margin-top:12px;" id="btnDownloadMap" onclick="downloadNaypyitawMap()">Download Naypyitaw map</button>
+                <div id="offlineProgress" class="offline-progress"><div id="offlineBar" class="offline-bar"></div></div>
+                <div id="offlineStatus"></div>
+            </div>
+
+            <div class="group">
+                <div class="group-title">Test</div>
+                <p class="sheet-sub" style="margin:4px 0 0;">Try the live meter with simulated driving, without using GPS. Demo trips are marked on the receipt.</p>
+                <button class="btn btn-soft btn-block" style="margin-top:12px;" onclick="closeModal('settingsModal'); startLiveMeter({ demo: true })">Try meter with simulated GPS</button>
+            </div>
+
+            <div class="sticky-actions">
+                <div class="btn-row" style="margin-top:0;">
+                    <button class="btn btn-soft" onclick="closeModal('settingsModal')">Cancel</button>
+                    <button class="btn btn-primary" onclick="saveSettings()">Save changes</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- === END TRIP CONFIRM === -->
+    <div class="modal" id="stopModal">
+        <div class="sheet">
+            <h3 class="sheet-title">End this trip?</h3>
+            <p class="sheet-sub">Hold the button for a second to end the trip and open the receipt.</p>
+            <div class="stop-summary">
+                <div><span>Fare</span><b id="sFare">0 Ks</b></div>
+                <div><span>Distance</span><b id="sDist">0 km</b></div>
+                <div><span>Time</span><b id="sTime">00:00</b></div>
+            </div>
+            <div class="btn-row">
+                <button class="btn btn-soft" onclick="closeModal('stopModal')">Keep going</button>
+                <button class="btn btn-primary hold-btn" id="holdEnd" aria-label="Hold to end trip"><span class="hold-fill"></span><span class="hold-label">Hold to end trip</span></button>
+            </div>
+        </div>
+    </div>
+
+    <!-- === HISTORY === -->
+    <div class="modal" id="historyModal">
+        <div class="sheet">
+            <h3 class="sheet-title">Trip history</h3>
+            <div id="historyList"></div>
+            <div class="btn-row">
+                <button class="btn btn-soft" style="color:var(--bad);" onclick="clearHistory()"><i class="fas fa-trash-alt"></i> Clear all</button>
+                <button class="btn btn-primary" onclick="closeModal('historyModal')">Done</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MAIN APPLICATION LOGIC -->
+    <script>
+        'use strict';
+
+        // ==========================================
+        // 0. SMALL HELPERS
+        // ==========================================
+        const $ = (id) => document.getElementById(id);
+
+        function debounce(fn, ms) {
+            let t;
+            return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+        }
+
+        // Safe JSON read from localStorage
+        function readJSON(key, fallback) {
+            try { const v = JSON.parse(localStorage.getItem(key)); return v ?? fallback; }
+            catch (e) { return fallback; }
+        }
+
+        // Haversine distance in km
+        function haversine(lat1, lon1, lat2, lon2) {
+            const R = 6371, rad = Math.PI / 180;
+            const dLat = (lat2 - lat1) * rad, dLon = (lon2 - lon1) * rad;
+            const a = Math.sin(dLat / 2) ** 2 +
+                      Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) ** 2;
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        }
+
+        // ==========================================
+        // 1. SETTINGS + FARE ENGINE (one source of truth)
+        // ==========================================
+        // <pure>
+        const DEFAULTS = { phone: '09426493419', base: 1500, km: 1400, minFare: 2000, nExtra: 1000, nStart: 20, nEnd: 6, wait: 0 };
+        // Same localStorage keys as before, so saved settings carry over.
+        const KEYS = { phone: 'taxi_phone', base: 'taxi_base', km: 'taxi_km', minFare: 'taxi_min_fare', nExtra: 'taxi_n_extra', nStart: 'taxi_n_start', nEnd: 'taxi_n_end', wait: 'taxi_wait' };
+
+        function loadSettings() {
+            const s = {};
+            for (const k in DEFAULTS) {
+                const raw = localStorage.getItem(KEYS[k]);
+                if (k === 'phone') { s[k] = raw || DEFAULTS.phone; continue; }
+                const n = parseInt(raw, 10);
+                s[k] = Number.isFinite(n) ? n : DEFAULTS[k];
+            }
+            return s;
+        }
+        let settings = loadSettings();
+
+        // Fare rules are unchanged: <=12 km has no base fare, >12 km adds it.
+        function computeFare(dist, date = new Date(), waitMin = 0) {
+            const s = settings;
+            const base = dist <= 0.5 ? 0 : s.base;
+            const distCharge = dist * s.km;
+            const hr = date.getHours();
+            const night = s.nStart > s.nEnd ? (hr >= s.nStart || hr < s.nEnd) : (hr >= s.nStart && hr < s.nEnd);
+            const nightFee = night ? s.nExtra : 0;
+            const waitCharge = Math.round(waitMin * s.wait);
+            let raw = base + distCharge + nightFee + waitCharge;
+            const minApplied = raw < s.minFare;
+            if (minApplied) raw = s.minFare;
+            // round UP to nearest 100 (epsilon stops float noise turning 4500.0000001 into 4600)
+            const total = Math.ceil((raw - 1e-6) / 100) * 100;
+            return { total, base, distCharge, nightFee, waitCharge, night, minApplied };
+        }
+
+        // ==========================================
+        // 2. LOCAL PLACE SEARCH (locations.js)
+        // ==========================================
+        const MM_DIGITS = '၀၁၂၃၄၅၆၇၈၉';
+        // Lower-case, drop zero-width chars, turn Myanmar digits into 0-9 (so "840" finds "၈၄၀"),
+        // and treat the letter ဝ sitting next to digits as a zero (some entries are typed that way).
+        function norm(str) {
+            let s = String(str).toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '')
+                .replace(/[၀-၉]/g, (d) => MM_DIGITS.indexOf(d));
+            let prev;
+            do {
+                prev = s;
+                s = s.replace(/([0-9])ဝ|ဝ([0-9])/g, (m, a, b) => (a ? a + '0' : '0' + b));
+            } while (s !== prev);
+            return s.replace(/\s+/g, ' ').trim();
+        }
+
+        // Built once, on first use (locations.js is loaded with `defer`)
+        let placeIndex = null;
+        function getIndex() {
+            if (placeIndex) return placeIndex;
+            const src = (typeof myPlaces !== 'undefined') ? myPlaces : [];
+            placeIndex = src.map((p) => ({
+                name: p.name.trim().replace(/\s+/g, ' '),
+                lat: p.lat, lon: p.lon,
+                township: p.township || '',
+                n: norm(p.name)
+            }));
+            return placeIndex;
+        }
+
+        // Names that START with the query rank first, then names that merely contain it.
+        function searchLocal(q, limit = 8) {
+            const nq = norm(q);
+            if (!nq) return [];
+            const starts = [], has = [];
+            for (const p of getIndex()) {
+                const i = p.n.indexOf(nq);
+                if (i === 0) starts.push(p);
+                else if (i > 0 && has.length < limit) has.push(p);
+                if (starts.length >= limit) break;
+            }
+            return starts.concat(has).slice(0, limit);
+        }
+
+        // Closest saved place within maxM metres (used to name pins without internet)
+        function nearestLocal(ll, maxM = 150) {
+            let best = null, bd = maxM / 1000;
+            for (const p of getIndex()) {
+                if (Math.abs(p.lat - ll.lat) > 0.002 || Math.abs(p.lon - ll.lng) > 0.002) continue; // cheap pre-filter
+                const d = haversine(ll.lat, ll.lng, p.lat, p.lon);
+                if (d < bd) { bd = d; best = p; }
+            }
+            return best;
+        }
+        // </pure>
+
+        // ==========================================
+        // 3. MAP, MARKERS, ROUTING
+        // ==========================================
+        const defaultLat = 19.7633, defaultLng = 96.0785; // Naypyidaw
+        let map, tileLayer, startMarker, endMarker, routingControl, liveMarker = null, livePath = null;
+
+        const createIcon = (letter, cls) => L.divIcon({
+            html: `<div class="pin ${cls}"><span>${letter}</span></div>`,
+            iconSize: [34, 34], iconAnchor: [17, 41], className: ''
+        });
+        let meIcon = null;   // created in initMap(): Leaflet is not loaded yet when this script first runs
+
+        let currentRouteData = null;
+        let routeState = 'loading';      // loading | ready | failed
+        let pendingEstimate = false;
+        let routeTimer = null;
+
+        function initMap() {
+            meIcon = L.divIcon({ html: '<div class="me-dot"></div>', iconSize: [20, 20], iconAnchor: [10, 10], className: '' });
+            map = L.map('map', { zoomControl: false }).setView([defaultLat, defaultLng], 13);
+
+            tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap', maxZoom: 18, maxNativeZoom: 18
+            }).addTo(map);
+            applyConnectivity();
+            window.addEventListener('online', applyConnectivity);
+            window.addEventListener('offline', applyConnectivity);
+
+            startMarker = L.marker([defaultLat, defaultLng], { icon: createIcon('A', 'pin-a'), draggable: true }).addTo(map);
+            endMarker = L.marker([defaultLat + 0.02, defaultLng + 0.02], { icon: createIcon('B', 'pin-b'), draggable: true }).addTo(map);
+
+            routingControl = L.Routing.control({
+                waypoints: [startMarker.getLatLng(), endMarker.getLatLng()],
+                routeWhileDragging: false,
+                fitSelectedRoutes: false,   // we control the view ourselves
+                addWaypoints: false,
+                show: false,
+                timeout: 15000,
+                createMarker: () => null,
+                lineOptions: { styles: [{ color: '#14161B', opacity: 0.9, weight: 9 }, { color: '#FFC20E', opacity: 1, weight: 5 }], addWaypoints: false }
+            }).addTo(map);
+
+            routingControl.on('routesfound', (e) => {
+                currentRouteData = e.routes[0];
+                routeState = 'ready';
+                updatePreview();
+                if (pendingEstimate) { pendingEstimate = false; calculateFare(); }
+            });
+            routingControl.on('routingerror', () => {
+                currentRouteData = null;
+                routeState = 'failed';
+                updatePreview();
+                if (pendingEstimate) { pendingEstimate = false; calculateFare(); }
+            });
+
+            map.on('dragstart', () => { if (live) { follow = false; $('recenterBtn').hidden = false; } });
+
+            startMarker.on('dragend', (e) => { touched.start = true; scheduleRoute(); triggerReverseGeocode(e.target.getLatLng(), 'startInput'); });
+            endMarker.on('dragend', (e) => { touched.end = true; updateClear(); scheduleRoute(); triggerReverseGeocode(e.target.getLatLng(), 'endInput'); });
+        }
+
+        // When offline, stretch the highest cached zoom (14) instead of showing grey tiles.
+        function applyConnectivity() {
+            const wasNative = tileLayer.options.maxNativeZoom;
+            tileLayer.options.maxNativeZoom = navigator.onLine ? 18 : 14;
+            if (wasNative !== tileLayer.options.maxNativeZoom) tileLayer.redraw();
+        }
+
+        // Debounced + marks the old route stale immediately (no more estimating on an outdated route)
+        function scheduleRoute() {
+            currentRouteData = null;
+            routeState = 'loading';
+            updatePreview();
+            clearTimeout(routeTimer);
+            routeTimer = setTimeout(() => {
+                routingControl.setWaypoints([startMarker.getLatLng(), endMarker.getLatLng()]);
+            }, 300);
+        }
+
+        function fitBothPins() {
+            const pad = $('controlsCard').offsetHeight + 20;
+            map.fitBounds(L.latLngBounds(startMarker.getLatLng(), endMarker.getLatLng()), {
+                paddingTopLeft: [40, 80], paddingBottomRight: [40, pad], maxZoom: 16
+            });
+        }
+
+        // ==========================================
+        // 3b. NEW UX HELPERS: swap, clear, recents, haptics
+        // ==========================================
+        const touched = { start: false, end: false };   // has the user actually chosen each point?
+        const RECENT_KEY = 'taxi_recent';
+
+        function buzz(pattern = 15) { try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {} }
+
+        function updateClear() { $('endClear').hidden = !$('endInput').value; }
+
+        function clearEnd() {
+            $('endInput').value = '';
+            $('endSuggestions').classList.remove('active');
+            touched.end = false;
+            updateClear(); renderRecents(); updatePreview();
+            $('endInput').focus();
+        }
+
+        function swapPlaces() {
+            const a = startMarker.getLatLng(), b = endMarker.getLatLng();
+            startMarker.setLatLng(b); endMarker.setLatLng(a);
+            const s = $('startInput'), e = $('endInput');
+            [s.value, e.value] = [e.value, s.value];
+            [touched.start, touched.end] = [touched.end, touched.start];
+            buzz(10);
+            updateClear(); renderRecents();
+            scheduleRoute();
+            if (s.value && e.value) fitBothPins();
+        }
+
+        function saveRecent(it) {
+            const list = readJSON(RECENT_KEY, []).filter((r) => r.name !== it.name);
+            list.unshift({ name: it.name, lat: parseFloat(it.lat), lon: parseFloat(it.lon) });
+            try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 6))); } catch (e) {}
+            renderRecents();
+        }
+
+        // One-tap chips for places you went to before (only shown while the destination is empty)
+        function renderRecents() {
+            const row = $('recentChips');
+            const list = readJSON(RECENT_KEY, []);
+            row.textContent = '';
+            if (!list.length || $('endInput').value) { row.hidden = true; return; }
+            for (const r of list) {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'chip';
+                const i = document.createElement('i'); i.className = 'fas fa-clock-rotate-left';
+                b.append(i, r.name);
+                b.addEventListener('click', () => pickPlace('end', { name: r.name, lat: r.lat, lon: r.lon }));
+                row.appendChild(b);
+            }
+            row.hidden = false;
+        }
+
+        // ==========================================
+        // 4. SEARCH UI + GEOCODING
+        // ==========================================
+        const searchSeq = { start: 0, end: 0 };
+        const searchCtl = {};
+        const apiCache = new Map();
+        const VIEWBOX = '95.8,20.0,96.5,19.2';
+
+        function infoRow(iconCls, text) {
+            const d = document.createElement('div');
+            d.className = 'suggestion-item info';
+            const i = document.createElement('i'); i.className = 'fas ' + iconCls;
+            const s = document.createElement('span'); s.textContent = text;
+            d.append(i, s);
+            return d;
+        }
+
+        function makeItem(it, type) {
+            const d = document.createElement('div');
+            d.className = 'suggestion-item';
+            d.setAttribute('role', 'option');
+            const i = document.createElement('i'); i.className = 'fas ' + it.icon; i.style.color = it.color;
+            const wrap = document.createElement('div');
+            const t = document.createElement('div'); t.className = 's-title'; t.textContent = it.name;   // textContent: no HTML injection
+            const s = document.createElement('div'); s.className = 's-sub'; s.textContent = it.sub;
+            wrap.append(t, s);
+            d.append(i, wrap);
+            d.addEventListener('click', () => pickPlace(type, it));
+            return d;
+        }
+
+        function renderSuggestions(type, local, api, loading) {
+            const box = $(type + 'Suggestions');
+            box.textContent = '';
+            const seen = new Set(local.map((p) => p.name));
+            const items = local.map((p) => ({ icon: 'fa-star', color: 'var(--accent)', name: p.name, sub: p.township || 'Custom', lat: p.lat, lon: p.lon }));
+            for (const r of api) {
+                const name = (r.display_name || '').split(',')[0];
+                if (!name || seen.has(name)) continue;
+                seen.add(name);
+                const a = r.address || {};
+                items.push({ icon: 'fa-map-pin', color: 'var(--text-sub)', name, sub: a.township || a.city || a.suburb || '', lat: r.lat, lon: r.lon });
+            }
+            items.forEach((it) => box.appendChild(makeItem(it, type)));
+            if (loading) box.appendChild(infoRow('fa-spinner fa-spin', 'Searching…'));
+            else if (!items.length) box.appendChild(infoRow('fa-info-circle', navigator.onLine ? 'No results found' : 'Offline – saved places only'));
+            box.classList.add('active');
+        }
+
+        function pickPlace(type, it) {
+            const ll = L.latLng(parseFloat(it.lat), parseFloat(it.lon));
+            $(type + 'Input').value = it.name;
+            $(type + 'Suggestions').classList.remove('active');
+            (type === 'start' ? startMarker : endMarker).setLatLng(ll);
+            touched[type] = true;
+            if (type === 'end') saveRecent(it);
+            updateClear();
+            buzz(10);
+            if ($('startInput').value && $('endInput').value) fitBothPins(); else map.setView(ll, 15);
+            scheduleRoute();
+        }
+
+        // Local results show instantly on every keystroke; Nominatim is debounced and cancellable.
+        function onSearchInput(type) {
+            const q = $(type + 'Input').value;
+            if (type === 'end') { updateClear(); renderRecents(); }
+            const seq = ++searchSeq[type];
+            if (searchCtl[type]) searchCtl[type].abort();
+            if (!norm(q)) { $(type + 'Suggestions').classList.remove('active'); return; }
+
+            const wantApi = navigator.onLine && norm(q).length >= 3;
+            renderSuggestions(type, searchLocal(q), [], wantApi);
+            if (wantApi) apiDebounced[type](q, seq);
+        }
+
+        async function apiSearch(type, q, seq) {
+            if (seq !== searchSeq[type]) return;
+            const key = norm(q);
+            let results = apiCache.get(key);
+            if (!results) {
+                const ctl = new AbortController();
+                searchCtl[type] = ctl;
+                try {
+                    const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&countrycodes=mm&viewbox=${VIEWBOX}&bounded=1&limit=5&addressdetails=1`;
+                    const res = await fetch(url, { signal: ctl.signal });
+                    results = res.ok ? await res.json() : [];
+                    apiCache.set(key, results);
+                } catch (e) {
+                    if (e.name === 'AbortError') return;
+                    results = [];
+                }
+            }
+            if (seq !== searchSeq[type]) return;   // user kept typing - drop stale answer
+            renderSuggestions(type, searchLocal(q), results, false);
+        }
+        const apiDebounced = {
+            start: debounce((q, s) => apiSearch('start', q, s), 450),
+            end: debounce((q, s) => apiSearch('end', q, s), 450)
+        };
+
+        // Name a dragged pin: saved places first (instant, offline), Nominatim second.
+        const reverseSeq = { startInput: 0, endInput: 0 };
+        function triggerReverseGeocode(ll, elementId) {
+            const input = $(elementId);
+            const seq = ++reverseSeq[elementId];
+            const near = nearestLocal(ll);
+            if (near) { input.value = near.name; return; }
+
+            const fallback = `${ll.lat.toFixed(4)}, ${ll.lng.toFixed(4)}`;
+            if (!navigator.onLine) { input.value = fallback; return; }
+            input.value = 'Locating...';
+            setTimeout(async () => {
+                if (seq !== reverseSeq[elementId]) return;   // pin was moved again meanwhile
+                try {
+                    const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${ll.lat}&lon=${ll.lng}&zoom=18&addressdetails=1`);
+                    if (!res.ok) throw new Error('bad response');
+                    const data = await res.json();
+                    if (seq !== reverseSeq[elementId]) return;
+                    input.value = data.display_name ? data.display_name.split(',')[0] : fallback;
+                } catch (e) {
+                    if (seq === reverseSeq[elementId]) input.value = fallback;
+                }
+            }, 500);
+        }
+
+        // ==========================================
+        // 5. ONE-TIME GPS & GOOGLE MAPS
+        // ==========================================
+        function getOneTimeGPS() {
+            const btn = $('inlineGpsBtn');
+            if (!navigator.geolocation) return showAlert('GPS not supported on this device.');
+            const reset = () => { btn.innerHTML = '<i class="fas fa-crosshairs"></i>'; btn.classList.remove('gps-loading'); };
+
+            btn.innerHTML = '<i class="fas fa-spinner"></i>';
+            btn.classList.add('gps-loading');
+
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    const ll = L.latLng(pos.coords.latitude, pos.coords.longitude);
+                    startMarker.setLatLng(ll);
+                    touched.start = true;
+                    const near = nearestLocal(ll, 60);
+                    $('startInput').value = near ? near.name : 'Current Location';
+                    if ($('endInput').value) fitBothPins(); else map.setView(ll, 16);
+                    scheduleRoute();
+                    reset();
+                    showAlert('Location found.');
+                },
+                () => { showAlert('GPS error. Please check device settings.'); reset(); },
+                { enableHighAccuracy: true, timeout: 20000, maximumAge: 10000 }
+            );
+        }
+
+        function openGoogleMaps() {
+            const s = startMarker.getLatLng(), e = endMarker.getLatLng();
+            window.open(`https://www.google.com/maps/dir/?api=1&origin=${s.lat},${s.lng}&destination=${e.lat},${e.lng}&travelmode=driving`, '_blank');
+        }
+
+        // ==========================================
+        // 6. LIVE METER
+        // ==========================================
+        const LIVE_KEY = 'taxi_live_trip';
+        const COMPACT_KEY = 'taxi_live_compact';
+        const MAX_ACCURACY_M = 30;     // ignore fixes worse than this
+        const MAX_SPEED_KMH = 150;     // ignore impossible jumps
+        let live = null;               // see startLiveMeter() for the fields
+        let watchId = null, liveTimer = null, wakeLock = null;
+        let follow = true;             // map follows the car until the driver pans away
+        let lastFareShown = null;
+
+        function fmtTime(sec) {
+            const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+            const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0');
+            return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+        }
+
+        // Trip time without the paused stretches (wall clock, so throttled/background pages stay correct)
+        function activeMs() {
+            if (!live) return 0;
+            const now = Date.now();
+            return now - live.startTs - live.pausedMs - (live.paused ? now - live.pauseStart : 0);
+        }
+
+        function saveLive() {
+            if (!live || live.demo) return;
+            try {
+                localStorage.setItem(LIVE_KEY, JSON.stringify({
+                    startTs: live.startTs, dist: live.dist, path: live.path, waitMs: live.waitMs,
+                    pausedMs: live.pausedMs, paused: live.paused, pauseStart: live.pauseStart
+                }));
+            } catch (e) {}
+        }
+
+        async function acquireWake() {
+            try {
+                if ('wakeLock' in navigator && !wakeLock) {
+                    wakeLock = await navigator.wakeLock.request('screen');
+                    wakeLock.addEventListener('release', () => { wakeLock = null; });
+                }
+            } catch (e) { /* not critical */ }
+        }
+        function releaseWake() { if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; } }
+
+        document.addEventListener('visibilitychange', () => {
+            if (!live) return;
+            if (document.visibilityState === 'visible') { acquireWake(); renderLiveTime(); } else saveLive();
+        });
+        window.addEventListener('pagehide', saveLive);
+
+        // ----- GPS status: signal bars + message (+ Retry when something is wrong) -----
+        function setGpsStatus(text, cls, bars = 0) {
+            const el = $('gpsStatus');
+            el.textContent = text;
+            el.className = 'gps-status ' + (cls || '');
+            const sig = $('gpsSig');
+            sig.className = 'sig ' + (cls || '');
+            sig.querySelectorAll('i').forEach((b, i) => b.classList.toggle('on', i < bars));
+            $('gpsRetry').hidden = cls !== 'bad';
+            if (cls !== 'bad') $('gpsHint').hidden = true;
+        }
+        function showGpsHint(t) { const h = $('gpsHint'); h.textContent = t; h.hidden = false; }
+
+        function startWatch() {
+            if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+            watchId = navigator.geolocation.watchPosition(onLiveGps, onLiveGpsError,
+                { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+        }
+        function retryGps() { setGpsStatus('Acquiring GPS…', '', 0); startWatch(); }
+        function onLiveGpsError(err) {
+            if (err.code === 1) {
+                setGpsStatus('Location access is off', 'bad', 0);
+                showGpsHint('Allow location for this app in your browser or phone settings, then tap Retry. The timer keeps running meanwhile.');
+            } else if (err.code === 2) {
+                setGpsStatus('GPS signal lost', 'bad', 0);
+                showGpsHint('Move to open sky. The meter resumes counting when the signal returns.');
+            } else {
+                setGpsStatus('Searching for GPS…', 'weak', 0);
+            }
+        }
+
+        // ----- Rendering -----
+        function renderLive() {
+            if (!live) return;
+            const f = computeFare(live.dist, new Date(), live.waitMs / 60000);
+            const fare = f.total.toLocaleString() + ' Ks';
+            $('lFare').textContent = fare;
+            $('cFare').textContent = fare;
+            if (lastFareShown !== null && lastFareShown !== f.total) {
+                const el = $('lFare'); el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump');
+            }
+            lastFareShown = f.total;
+
+            const d = live.dist.toFixed(2) + ' km';
+            $('lDist').textContent = d; $('cDist').textContent = d;
+            $('lSpeed').textContent = Math.round(live.speed) + ' km/h';
+
+            // What is currently inside the fare
+            const tags = [];
+            if (f.night) tags.push('Night rate +' + settings.nExtra.toLocaleString());
+            if (f.minApplied) tags.push('Minimum fare');
+            if (f.base) tags.push('Base fare added');
+            if (live.waitMs >= 10000) tags.push('Waiting ' + fmtTime(Math.floor(live.waitMs / 1000)) + (settings.wait > 0 ? ' +' + f.waitCharge.toLocaleString() : ''));
+            const sig = tags.join('|');
+            if (sig !== live.chipSig) {
+                live.chipSig = sig;
+                const box = $('lChips'); box.textContent = '';
+                tags.forEach((t) => { const c = document.createElement('span'); c.className = 'lp-chip'; c.textContent = t; box.appendChild(c); });
+            }
+
+            // Straight-line distance to the destination pin, if one was chosen
+            if (touched.end && live.pos) {
+                const e = endMarker.getLatLng();
+                $('lDestKm').textContent = '≈ ' + haversine(live.pos.lat, live.pos.lng, e.lat, e.lng).toFixed(1) + ' km';
+                $('lDest').hidden = false;
+            } else $('lDest').hidden = true;
+        }
+
+        function renderLiveTime() {
+            if (!live) return;
+            const ms = activeMs();
+            const t = fmtTime(Math.floor(ms / 1000));
+            $('lTime').textContent = t; $('cTime').textContent = t;
+            const hours = ms / 3600000;
+            $('lAvg').textContent = (hours > 0.002 && live.dist > 0.02) ? Math.round(live.dist / hours) + ' km/h' : '–';
+        }
+
+        // ----- GPS handling -----
+        function onLiveGps(pos) {
+            if (!live) return;
+            const { latitude: lat, longitude: lng, accuracy, speed } = pos.coords;
+            const ts = pos.timestamp || Date.now();
+
+            if (accuracy > MAX_ACCURACY_M) { setGpsStatus(`Weak GPS (±${Math.round(accuracy)} m). Waiting for signal`, 'weak', 1); return; }
+            setGpsStatus(`GPS ±${Math.round(accuracy)} m`, 'good', accuracy <= 10 ? 4 : accuracy <= 20 ? 3 : 2);
+
+            live.pos = { lat, lng };
+            live.posTs = Date.now();
+            if (!liveMarker) liveMarker = L.marker([lat, lng], { icon: meIcon, interactive: false }).addTo(map);
+            liveMarker.setLatLng([lat, lng]);
+
+            if (live.paused) { live.speed = 0; renderLive(); return; }   // paused: show position, count nothing
+
+            if (!live.last) {                       // first good fix (or first after pause/resume): anchor only
+                const firstFix = live.path.length === 0;
+                live.last = { lat, lng, ts };
+                live.path.push([+lat.toFixed(5), +lng.toFixed(5)]);
+                livePath.addLatLng([lat, lng]);
+                if (follow) map.setView([lat, lng], firstFix ? Math.max(map.getZoom(), 16) : map.getZoom());
+                renderLive();
+                return;
+            }
+
+            const d = haversine(live.last.lat, live.last.lng, lat, lng);
+            const dt = (ts - live.last.ts) / 1000;
+
+            // Standing still / GPS jitter. `last` is NOT moved, so slow creeping still accumulates.
+            const still = speed != null && speed < 0.5;
+            if (still || d < Math.max(0.005, accuracy * 0.0005)) {
+                if (still) { live.speed = 0; renderLive(); }
+                return;
+            }
+
+            // Impossible jump: ignore it, but after 5 in a row re-anchor (without adding distance)
+            if (dt > 0 && (d / dt) * 3600 > MAX_SPEED_KMH) {
+                if (++live.rejects >= 5) { live.last = { lat, lng, ts }; live.rejects = 0; }
+                return;
+            }
+            live.rejects = 0;
+
+            live.speed = (speed != null && isFinite(speed)) ? speed * 3.6 : (dt > 0 ? (d / dt) * 3600 : live.speed);
+            live.lastMoveTs = Date.now();
+            live.dist += d;
+            live.last = { lat, lng, ts };
+            live.path.push([+lat.toFixed(5), +lng.toFixed(5)]);
+            livePath.addLatLng([lat, lng]);
+            if (follow) map.panTo([lat, lng]);
+
+            if (Math.floor(live.dist) > live.kmMark) { live.kmMark = Math.floor(live.dist); buzz([30, 60, 30]); }   // buzz every full km
+            renderLive();
+            renderLiveTime();
+        }
+
+        // ----- Controls -----
+        function setPausedUI() {
+            const p = !!(live && live.paused);
+            $('livePanel').classList.toggle('paused', p);
+            $('lBadgeText').textContent = p ? 'Paused' : (live && live.demo ? 'Demo · simulated GPS' : 'Meter running');
+            $('btnPause').innerHTML = p ? '<i class="fas fa-play"></i> Resume' : '<i class="fas fa-pause"></i> Pause';
+            $('btnPauseC').innerHTML = p ? '<i class="fas fa-play"></i>' : '<i class="fas fa-pause"></i>';
+        }
+
+        function togglePause() {
+            if (!live) return;
+            const now = Date.now();
+            if (live.paused) { live.pausedMs += now - live.pauseStart; live.paused = false; }
+            else { live.paused = true; live.pauseStart = now; live.speed = 0; }
+            live.last = null;          // re-anchor on the next fix so nothing is counted across the pause
+            buzz(15);
+            setPausedUI(); renderLive(); renderLiveTime(); saveLive();
+            showAlert(live.paused ? 'Meter paused. Distance is not counted.' : 'Meter resumed.');
+        }
+
+        function applyCompactPref() {
+            const c = localStorage.getItem(COMPACT_KEY) === '1';
+            $('livePanel').classList.toggle('compact', c);
+            $('lChev').className = 'fas ' + (c ? 'fa-chevron-down' : 'fa-chevron-up');
+        }
+        function toggleLiveCompact() {
+            localStorage.setItem(COMPACT_KEY, $('livePanel').classList.contains('compact') ? '0' : '1');
+            applyCompactPref();
+        }
+
+        function recenter() {
+            follow = true;
+            $('recenterBtn').hidden = true;
+            if (live && live.pos) map.setView([live.pos.lat, live.pos.lng], Math.max(map.getZoom(), 16));
+        }
+
+        function startLiveMeter(resume) {
+            if (live) return;
+            const isDemo = !!(resume && resume.demo);       // simulated driving, no GPS needed
+            const saved = isDemo ? null : resume;
+            if (!isDemo && !navigator.geolocation) return showAlert('Live meter needs GPS, which this device does not support.');
+
+            const now = Date.now();
+            live = saved
+                ? { startTs: saved.startTs, dist: saved.dist || 0, path: saved.path || [], pausedMs: saved.pausedMs || 0, paused: !!saved.paused, pauseStart: saved.pauseStart || now, waitMs: saved.waitMs || 0 }
+                : { startTs: now, dist: 0, path: [], pausedMs: 0, paused: false, pauseStart: 0, waitMs: 0 };
+            Object.assign(live, { last: null, rejects: 0, speed: 0, pos: null, posTs: 0, lastMoveTs: now, lastTick: now, demo: isDemo, kmMark: Math.floor(live.dist), chipSig: '\u0000' });
+            lastFareShown = null;
+            follow = true;
+            $('recenterBtn').hidden = true;
+
+            $('lSince').textContent = 'Since ' + new Date(live.startTs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+            applyCompactPref();
+            setPausedUI();
+            setGpsStatus('Acquiring GPS…', '', 0);
+            renderLive();
+            renderLiveTime();
+
+            document.body.classList.add('live-mode');
+            $('livePanel').classList.add('active');
+
+            if (livePath) map.removeLayer(livePath);
+            livePath = L.polyline(live.path, { color: '#FFC20E', weight: 6, opacity: 1, lineCap: 'round', className: 'live-path' }).addTo(map);
+            if (live.path.length) { const p = live.path[live.path.length - 1]; map.setView([p[0], p[1]], Math.max(map.getZoom(), 16)); }
+
+            let ticks = 0;
+            liveTimer = setInterval(() => {
+                const t = Date.now();
+                const dtk = Math.min(t - live.lastTick, 3000);
+                live.lastTick = t;
+                // Waiting = GPS is alive but the taxi has not moved for 5 s (traffic lights, loading, queues)
+                if (!live.paused && t - live.posTs < 10000 && t - live.lastMoveTs > 5000) live.waitMs += dtk;
+                if (live.speed && t - live.lastMoveTs > 4000) live.speed = 0;   // no movement lately
+                renderLiveTime();
+                renderLive();
+                if (++ticks % 5 === 0) saveLive();
+            }, 1000);
+
+            if (isDemo) startDemo(); else startWatch();
+            buzz(30);
+            acquireWake();     // keep the screen on while metering
+            saveLive();
+        }
+
+        // Simulated driving for testing: follows the planned route if there is one, else heads east.
+        // Drives 30 s, stands still 8 s (like a traffic light), repeats, so waiting time can be tried too.
+        let demoTimer = null;
+        function startDemo() {
+            let pts = (currentRouteData && currentRouteData.coordinates && currentRouteData.coordinates.length > 1)
+                ? currentRouteData.coordinates.map((c) => ({ lat: c.lat, lng: c.lng }))
+                : null;
+            if (!pts) { const c = map.getCenter(); pts = [{ lat: c.lat, lng: c.lng }, { lat: c.lat, lng: c.lng + 0.2 }]; }
+            const seg = []; let total = 0;
+            for (let i = 0; i < pts.length - 1; i++) { const d = haversine(pts[i].lat, pts[i].lng, pts[i + 1].lat, pts[i + 1].lng); seg.push(d); total += d; }
+            const at = (km) => {
+                let k = Math.min(km, total);
+                for (let i = 0; i < seg.length; i++) {
+                    if (k <= seg[i] || i === seg.length - 1) {
+                        const t = seg[i] ? Math.min(k / seg[i], 1) : 0;
+                        return { lat: pts[i].lat + (pts[i + 1].lat - pts[i].lat) * t, lng: pts[i].lng + (pts[i + 1].lng - pts[i].lng) * t };
+                    }
+                    k -= seg[i];
+                }
+            };
+            let km = 0, t = 0;
+            const step = () => {
+                if (!live) return;
+                t++;
+                const stopped = (t % 38) >= 30;
+                const kmh = stopped ? 0 : 32 + 8 * Math.sin(t / 5);
+                km = Math.min(total, km + kmh / 3600);
+                const p = at(km);
+                onLiveGps({ coords: { latitude: p.lat, longitude: p.lng, accuracy: 8, speed: kmh / 3.6 }, timestamp: Date.now() });
+                setGpsStatus('Simulated GPS', 'good', 4);
+            };
+            step();
+            demoTimer = setInterval(step, 1000);
+        }
+
+        function endLive() {
+            if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+            clearInterval(liveTimer); clearInterval(demoTimer);
+            watchId = liveTimer = demoTimer = null;
+            releaseWake();
+            localStorage.removeItem(LIVE_KEY);
+            if (liveMarker) { map.removeLayer(liveMarker); liveMarker = null; }
+            document.body.classList.remove('live-mode');
+            $('livePanel').classList.remove('active', 'paused');
+            $('recenterBtn').hidden = true;
+            follow = true;
+            live = null;
+        }
+
+        // Step 1: show a summary sheet (protects against an accidental tap)
+        function stopLiveMeter() {
+            if (!live) return;
+            $('sFare').textContent = computeFare(live.dist, new Date(), live.waitMs / 60000).total.toLocaleString() + ' Ks';
+            $('sDist').textContent = live.dist.toFixed(2) + ' km';
+            $('sTime').textContent = fmtTime(Math.floor(activeMs() / 1000));
+            $('stopModal').classList.add('active');
+        }
+
+        // Hold the button ~1 s to end the trip (an accidental tap can't end it)
+        function setupHoldToStop() {
+            const b = $('holdEnd');
+            let timer = null;
+            b.addEventListener('pointerdown', (e) => {
+                e.preventDefault();
+                b.classList.add('holding');
+                buzz(10);
+                timer = setTimeout(() => { timer = null; b.classList.remove('holding'); confirmStop(); }, 1100);
+            });
+            const release = () => {
+                if (!timer) return;
+                clearTimeout(timer); timer = null;
+                b.classList.remove('holding');
+                showAlert('Keep holding to end the trip');
+            };
+            ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => b.addEventListener(ev, release));
+            b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); confirmStop(); } });   // keyboard: single press
+            b.addEventListener('contextmenu', (e) => e.preventDefault());
+        }
+
+        // Step 2: really end it and open the receipt
+        function confirmStop() {
+            closeModal('stopModal');
+            if (!live) return;
+            const trip = live;
+            const minutes = Math.round(activeMs() / 60000);
+            buzz([20, 40, 20]);
+            endLive();
+
+            const first = trip.path[0], last = trip.path[trip.path.length - 1];
+            const a = first && nearestLocal({ lat: first[0], lng: first[1] });
+            const b = last && nearestLocal({ lat: last[0], lng: last[1] });
+            generateReceipt({
+                dist: trip.dist,
+                time: minutes,
+                isLive: true,
+                demo: trip.demo,
+                waitMin: trip.waitMs / 60000,
+                from: a ? a.name : 'Live Starting Point',
+                to: b ? b.name : 'Current Drop-off Location'
+            });
+        }
+
+        // If the app was closed/killed mid-trip, offer to carry on
+        function maybeResumeLive() {
+            const t = readJSON(LIVE_KEY, null);
+            if (!t) return;
+            if (!t.startTs || Date.now() - t.startTs > 6 * 3600 * 1000) { localStorage.removeItem(LIVE_KEY); return; }
+            if (confirm(`Unfinished live trip found (${(t.dist || 0).toFixed(2)} km). Resume the meter?`)) startLiveMeter(t);
+            else localStorage.removeItem(LIVE_KEY);
+        }
+
+        // ==========================================
+        // 7. ESTIMATE + RECEIPT
+        // ==========================================
+        function calculateFare() {
+            if (routeState === 'loading') {
+                // Route still loading: wait for it (max 12 s), then estimate automatically
+                if (!pendingEstimate) {
+                    pendingEstimate = true;
+                    showAlert('Calculating route…');
+                    setTimeout(() => { if (pendingEstimate) { pendingEstimate = false; routeState = 'failed'; calculateFare(); } }, 12000);
+                }
+                return;
+            }
+            const from = $('startInput').value || 'Map Pin';
+            const to = $('endInput').value || 'Map Pin';
+            const est = tripEstimate();
+            if (est.approx) showAlert('Route unavailable. Using approximate distance.');
+            buzz(10);
+            generateReceipt({ dist: est.dist, time: est.time, isLive: false, approx: est.approx, from, to });
+        }
+
+        // Distance + time for the current pins: real route if we have one, else straight line x 1.3
+        function tripEstimate() {
+            if (currentRouteData) {
+                return {
+                    dist: currentRouteData.summary.totalDistance / 1000,
+                    time: Math.round((currentRouteData.summary.totalTime * 1.5) / 60),
+                    approx: false
+                };
+            }
+            const a = startMarker.getLatLng(), b = endMarker.getLatLng();
+            const dist = haversine(a.lat, a.lng, b.lat, b.lng) * 1.3;
+            return { dist, time: Math.round(dist / 25 * 60), approx: true };
+        }
+
+        // Small pills explaining what is in the fare (used by the preview and the live meter)
+        function renderTags(el, f, approx) {
+            el.textContent = '';
+            const add = (t) => { const sp = document.createElement('span'); sp.className = 'tag'; sp.textContent = t; el.appendChild(sp); };
+            if (f.base) add('Base fare added');
+            if (f.night) add('Night rate');
+            if (f.waitCharge) add('Waiting charge');
+            if (f.minApplied) add('Minimum fare');
+            if (approx) add('Approx. distance');
+        }
+
+        // The fare card updates by itself whenever the route changes (no need to tap Estimate)
+        function updatePreview() {
+            const box = $('farePreview');
+            if (!(touched.start && touched.end)) { box.className = 'preview empty'; return; }
+            if (routeState === 'loading') { box.className = 'preview loading'; return; }
+            const est = tripEstimate();
+            const f = computeFare(est.dist);
+            $('pvFare').textContent = (est.approx ? '≈ ' : '') + f.total.toLocaleString() + ' Ks';
+            $('pvDist').textContent = est.dist.toFixed(1) + ' km';
+            $('pvTime').textContent = '~' + est.time + ' min';
+            renderTags($('pvTags'), f, est.approx);
+            box.className = 'preview ready';
+        }
+
+        let lastReceipt = null;
+        function generateReceipt({ dist, time, isLive, demo = false, waitMin = 0, approx = false, from, to }) {
+            const f = computeFare(dist, new Date(), waitMin);
+            const s = settings;
+
+            $('receiptTitle').textContent = demo ? 'Demo trip receipt' : isLive ? 'Live trip receipt' : (approx ? 'Trip estimate (approx.)' : 'Trip estimate');
+            $('rTotal').textContent = f.total.toLocaleString() + ' Ks';
+            $('rDist').textContent = dist.toFixed(2) + ' km';
+            $('rTime').textContent = time + ' min';
+            $('rStart').textContent = from;
+            $('rEnd').textContent = to;
+
+            $('rBase').textContent = f.base ? f.base.toLocaleString() : '0 (Waived)';
+            $('rBase').style.color = f.base ? '' : '#9CA3AF';
+            $('rKmPrice').textContent = Math.round(f.distCharge).toLocaleString();
+            $('rNightFee').textContent = f.night ? s.nExtra.toLocaleString() : '0';
+            $('rWaitRow').hidden = !f.waitCharge;
+            $('rWaitLabel').textContent = 'Waiting (' + Math.round(waitMin) + ' min)';
+            $('rWaitFee').textContent = f.waitCharge.toLocaleString();
+            $('rMinRow').hidden = !f.minApplied;
+            $('rMinFare').textContent = s.minFare.toLocaleString();
+
+            lastReceipt = { total: f.total, dist, isLive, demo, from, to };
+            $('receiptModal').classList.add('active');
+        }
+
+        // ==========================================
+        // 8. SETTINGS, IMAGE EXPORT, HISTORY
+        // ==========================================
+        function applySettingsToUI() {
+            const s = settings;
+            $('floatingCallBtn').href = `tel:${s.phone}`;
+            $('receiptCallBtn').href = `tel:${s.phone}`;
+            $('driverPhone').value = s.phone;
+            $('baseFare').value = s.base;
+            $('kmRate').value = s.km;
+            $('minFare').value = s.minFare;
+            $('nightStart').value = s.nStart;
+            $('nightEnd').value = s.nEnd;
+            $('nightExtra').value = s.nExtra;
+            $('waitRate').value = s.wait;
+        }
+
+        function saveSettings() {
+            // Invalid / empty fields fall back to the previous value instead of saving NaN
+            const num = (id, cur, min, max) => {
+                const n = parseInt($(id).value, 10);
+                return (Number.isFinite(n) && n >= min && n <= max) ? n : cur;
+            };
+            const s = settings;
+            const next = {
+                phone: $('driverPhone').value.replace(/[^\d+]/g, '') || s.phone,
+                base: num('baseFare', s.base, 0, 1e7),
+                km: num('kmRate', s.km, 0, 1e7),
+                minFare: num('minFare', s.minFare, 0, 1e7),
+                nExtra: num('nightExtra', s.nExtra, 0, 1e7),
+                nStart: num('nightStart', s.nStart, 0, 23),
+                nEnd: num('nightEnd', s.nEnd, 0, 23),
+                wait: num('waitRate', s.wait, 0, 1e7)
+            };
+            for (const k in next) localStorage.setItem(KEYS[k], next[k]);
+            settings = next;
+            applySettingsToUI();
+            updatePreview();
+            closeModal('settingsModal');
+            showAlert('Settings saved.');
+        }
+
+        // html2canvas is ~200 KB and rarely needed, so it is loaded on demand
+        let h2cPromise = null;
+        function ensureHtml2Canvas() {
+            if (window.html2canvas) return Promise.resolve();
+            if (!h2cPromise) {
+                h2cPromise = new Promise((resolve, reject) => {
+                    const sc = document.createElement('script');
+                    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js';
+                    sc.onload = resolve;
+                    sc.onerror = () => { h2cPromise = null; reject(new Error('load failed')); };
+                    document.head.appendChild(sc);
+                });
+            }
+            return h2cPromise;
+        }
+
+        async function downloadReceiptImage() {
+            const btn = $('btnSaveImage');
+            btn.disabled = true;
+            showAlert('Saving image…');
+            try {
+                await ensureHtml2Canvas();
+                const canvas = await html2canvas($('captureReceipt'), { scale: 3, useCORS: true, backgroundColor: '#ffffff' });
+                const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));   // blob = far less memory than a data: URL
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `Taxi_Receipt_${Date.now()}.png`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 10000);
+            } catch (e) {
+                showAlert('Could not create image. Check your connection and try again.');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        function saveToHistory() {
+            if (!lastReceipt) return;
+            const history = readJSON('taxi_history', []);
+            const r = lastReceipt;
+            history.unshift({
+                date: new Date().toLocaleString(),
+                total: r.total.toLocaleString() + ' Ks ' + (r.demo ? '(Demo)' : r.isLive ? '(Live)' : '(Est)'),
+                dist: r.dist.toFixed(2) + ' km',
+                route: r.from + ' → ' + r.to
+            });
+            if (history.length > 50) history.length = 50;   // keep last 50
+            localStorage.setItem('taxi_history', JSON.stringify(history));
+            lastReceipt = null;                             // prevents saving the same trip twice
+            closeModal('receiptModal');
+            showAlert('Trip saved.');
+        }
+
+        function openHistory() {
+            const list = $('historyList');
+            const history = readJSON('taxi_history', []);
+            list.textContent = '';
+
+            if (!history.length) {
+                const d = document.createElement('div');
+                d.className = 'h-empty';
+                d.innerHTML = '<i class="fas fa-box-open"></i><br>';
+                d.append('No saved trips yet. Trips you save from a receipt appear here.');
+                list.appendChild(d);
+            } else {
+                const frag = document.createDocumentFragment();
+                for (const h of history) {
+                    const row = document.createElement('div'); row.className = 'h-item';
+                    const left = document.createElement('div');
+                    const t = document.createElement('div'); t.className = 'h-total'; t.textContent = h.total;
+                    const d = document.createElement('div'); d.className = 'h-date'; d.textContent = h.date;
+                    left.append(t, d);
+                    if (h.route) {
+                        const r = document.createElement('div'); r.className = 'h-route'; r.textContent = h.route;
+                        left.appendChild(r);
+                    }
+                    const km = document.createElement('div'); km.className = 'h-dist'; km.textContent = h.dist;
+                    row.append(left, km);
+                    frag.appendChild(row);
+                }
+                list.appendChild(frag);
+            }
+            $('historyModal').classList.add('active');
+        }
+
+        function clearHistory() {
+            if (confirm('Are you sure you want to clear all history?')) {
+                localStorage.removeItem('taxi_history');
+                openHistory();
+                showAlert('History cleared.');
+            }
+        }
+
+        // ==========================================
+        // 9. OFFLINE MAP DOWNLOADER
+        // ==========================================
+        const TILE_CACHE_NAME = 'map-tiles-v2';   // must match sw.js
+        function lon2tile(lon, z) { return Math.floor((lon + 180) / 360 * 2 ** z); }
+        function lat2tile(lat, z) {
+            const r = lat * Math.PI / 180;
+            return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z);
+        }
+
+        async function downloadNaypyitawMap() {
+            if (!navigator.onLine) return showAlert('Internet connection required to download map data.');
+            if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) {
+                return showAlert('Offline mode is not ready yet. Reload the app once and try again.');
+            }
+
+            const btn = $('btnDownloadMap'), bar = $('offlineBar'), status = $('offlineStatus');
+            $('offlineProgress').style.display = 'block';
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Preparing…';
+
+            // Naypyidaw bounding box: lat 19.65-19.85, lng 96.00-96.20, zoom 13-14 (~130 tiles)
+            const urls = [];
+            for (const z of [13, 14]) {
+                const xMin = lon2tile(96.00, z), xMax = lon2tile(96.20, z);
+                const yMin = lat2tile(19.85, z), yMax = lat2tile(19.65, z);
+                for (let x = xMin; x <= xMax; x++)
+                    for (let y = yMin; y <= yMax; y++) urls.push(`https://tile.openstreetmap.org/${z}/${x}/${y}.png`);
+            }
+
+            // Tiles already saved are skipped, so a re-run only fetches what is missing
+            const cache = await caches.open(TILE_CACHE_NAME);
+            const todo = [];
+            for (const u of urls) if (!(await cache.match(u))) todo.push(u);
+
+            const total = urls.length;
+            let done = total - todo.length, failed = 0, next = 0;
+            const paint = () => {
+                const pct = Math.round(done / total * 100);
+                bar.style.width = pct + '%';
+                status.textContent = `Caching: ${done} / ${total} tiles`;
+                btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Downloading (${pct}%)`;
+            };
+            paint();
+
+            // 3 at a time (gentle on the tile server, much faster than one-by-one)
+            async function worker() {
+                while (next < todo.length) {
+                    const u = todo[next++];
+                    try {
+                        const res = await fetch(u);               // goes through the service worker, which stores it
+                        if (!res.ok) failed++;
+                    } catch (e) { failed++; }
+                    done++;
+                    paint();
+                    await new Promise((r) => setTimeout(r, 40));
+                }
+            }
+            await Promise.all([worker(), worker(), worker()]);
+
+            status.textContent = failed
+                ? `Finished with ${failed} missing tiles. Tap download again to retry.`
+                : 'Download complete! Map is ready for offline use.';
+            btn.innerHTML = failed ? 'Download Naypyitaw map' : '<i class="fas fa-check"></i> Map Downloaded';
+            btn.disabled = false;
+            setTimeout(() => {
+                $('offlineProgress').style.display = 'none';
+                status.textContent = '';
+                btn.innerHTML = 'Download Naypyitaw map';
+            }, 4000);
+        }
+
+        // ==========================================
+        // 10. UI EVENTS + INIT
+        // ==========================================
+        function openSettings() { applySettingsToUI(); $('settingsModal').classList.add('active'); }
+        function closeModal(id) { $(id).classList.remove('active'); }
+
+        let alertTimer;
+        function showAlert(msg) {
+            const box = $('alertBox');
+            box.textContent = msg;
+            box.classList.add('show');
+            clearTimeout(alertTimer);
+            alertTimer = setTimeout(() => box.classList.remove('show'), 3000);
+        }
+
+        function main() {
+            initMap();
+            applySettingsToUI();
+            renderRecents();
+            updatePreview();
+
+            $('startInput').addEventListener('input', () => onSearchInput('start'));
+            $('endInput').addEventListener('input', () => onSearchInput('end'));
+            for (const id of ['startInput', 'endInput']) {
+                $(id).addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') { e.target.blur(); document.querySelectorAll('.suggestions-list').forEach((el) => el.classList.remove('active')); }
+                });
+            }
+
+            // Hide suggestions when tapping outside
+            document.addEventListener('click', (e) => {
+                if (!e.target.closest('.route-box'))
+                    document.querySelectorAll('.suggestions-list').forEach((el) => el.classList.remove('active'));
+            });
+
+            // Modals: tap the dark backdrop or press Escape to close
+            document.querySelectorAll('.modal').forEach((m) => m.addEventListener('click', (e) => { if (e.target === m) closeModal(m.id); }));
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') document.querySelectorAll('.modal.active').forEach((m) => closeModal(m.id));
+            });
+
+            // Keep the floating call button just above the bottom card, whatever its height
+            const card = $('controlsCard');
+            const syncCard = () => document.documentElement.style.setProperty('--card-h', card.offsetHeight + 'px');
+            syncCard();
+            if ('ResizeObserver' in window) new ResizeObserver(syncCard).observe(card);
+
+            setupHoldToStop();
+            setTimeout(maybeResumeLive, 600);
+        }
+
+        window.addEventListener('DOMContentLoaded', main);
+
+        // PWA Service Worker
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                const hadController = !!navigator.serviceWorker.controller;
+                navigator.serviceWorker.register('./sw.js').catch((err) => console.log('Service Worker registration failed:', err));
+                navigator.serviceWorker.addEventListener('controllerchange', () => {
+                    if (hadController) showAlert('App updated. Reopen to use the latest version.');
+                });
+            });
+        }
+    </script>
+</body>
+</html>
